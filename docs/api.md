@@ -90,4 +90,6 @@ Mail answers three of the routes every Pocket app can offer (`docs/capabilities.
 
 There is no `POST /pocket/capture`: a line typed elsewhere is not an email, and sending stays with `mail:send`.
 
+Listed fields only (`pocket:records`, `GET /pocket/records`, for a reader that analyses such as Pocket Insights): the metadata of the messages kept here, dated in the last 24 months and at most 50,000 of them (newest first), in the Pocket SDK's records format. Each `message` has `id`, `date`, `account_id`, `folder` and `folder_role`, `from.name` and `from.addr`, the `to` and `cc` addresses, `thread` (a short hash, the same for a whole conversation), the number of `attachments`, `size` and `seen`. Never the subject, the text, a snippet, Bcc, the Message-ID or an attachment's name or bytes. The link reaches this route only; it cannot read the export, and `move:export` cannot read this route.
+
 Pocket Move (`move:export`, `move:import`, described at `GET /pocket/portable`) can copy your mail setup out (`GET /export.json`: accounts without passwords, rules, templates, sender choices; `GET /export.csv`: the people you write with) and bring it in (`POST /import`, raw JSON). Imports only add: what you already have is skipped. The mail itself stays on the mail servers.

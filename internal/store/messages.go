@@ -1036,3 +1036,47 @@ func (s *Store) ListAttachments(ctx context.Context, uid int64, kind, q string, 
 	}
 	return out, more, rows.Err()
 }
+
+// MessageMeta is what Pocket Insights may read of one message (the
+// pocket:records route): who, when, where it is filed and how big. Never
+// the subject, the text, a snippet or an attachment's name or bytes.
+type MessageMeta struct {
+	ID          int64
+	AccountID   int64
+	Date        string
+	Folder      string
+	FolderRole  string
+	From        Address
+	To, Cc      []Address
+	ThreadKey   string
+	Attachments int
+	Size        int64
+	Seen        bool
+}
+
+// RecordMessages lists the metadata of a person's messages kept here dated
+// on or after since, newest first, at most limit of them.
+func (s *Store) RecordMessages(ctx context.Context, uid int64, since string, limit int) ([]MessageMeta, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT m.id, m.account_id, m.date, COALESCE(NULLIF(f.display, ''), f.name), f.role,
+		m.from_name, m.from_addr, m.to_json, m.cc_json, m.thread_key, m.size, m.seen,
+		(SELECT COUNT(1) FROM attachments a WHERE a.user_id = m.user_id AND a.message_id = m.id AND a.inline = 0)
+		FROM messages m JOIN folders f ON f.id = m.folder_id
+		WHERE m.user_id = ? AND m.date >= ? ORDER BY m.date DESC, m.id DESC LIMIT ?`, uid, since, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []MessageMeta{}
+	for rows.Next() {
+		var m MessageMeta
+		var to, cc string
+		var seen int
+		if err := rows.Scan(&m.ID, &m.AccountID, &m.Date, &m.Folder, &m.FolderRole, &m.From.Name, &m.From.Addr, &to, &cc,
+			&m.ThreadKey, &m.Size, &seen, &m.Attachments); err != nil {
+			return nil, err
+		}
+		m.To, m.Cc, m.Seen = addrs(to), addrs(cc), seen == 1
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
