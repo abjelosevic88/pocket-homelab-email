@@ -80,16 +80,23 @@ type Preset struct {
 
 // Invite is a calendar invitation found in a message (text/calendar).
 type Invite struct {
-	UID       string   `json:"uid"`
-	Method    string   `json:"method"` // REQUEST | CANCEL | REPLY
-	Summary   string   `json:"summary"`
-	Location  string   `json:"location"`
-	Start     string   `json:"start"` // RFC3339
-	End       string   `json:"end"`
-	AllDay    bool     `json:"all_day"`
-	Organizer Address  `json:"organizer"`
-	Attendees []string `json:"attendees"`
-	ICS       string   `json:"-"`
+	UID          string   `json:"uid"`
+	Method       string   `json:"method"` // REQUEST | CANCEL | REPLY
+	Summary      string   `json:"summary"`
+	Location     string   `json:"location"`
+	URL          string   `json:"url,omitempty"`
+	Conference   string   `json:"conference,omitempty"`
+	Start        string   `json:"start"` // RFC3339
+	End          string   `json:"end"`
+	AllDay       bool     `json:"all_day"`
+	Sequence     int      `json:"sequence,omitempty"`
+	RecurrenceID string   `json:"recurrence_id,omitempty"`
+	Organizer    Address  `json:"organizer"`
+	Attendees    []string `json:"attendees"`
+	Status       string   `json:"status,omitempty"`    // for REPLY: responder's PARTSTAT
+	Responder    string   `json:"responder,omitempty"` // for REPLY: responder's email
+	MyStatus     string   `json:"my_status,omitempty"` // filled from saved RSVP link
+	ICS          string   `json:"-"`
 }
 
 // Address is a name and an address.

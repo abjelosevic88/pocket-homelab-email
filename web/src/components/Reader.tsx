@@ -12,6 +12,7 @@ import { Avatar, Empty, Loading, Menu, type MenuItem, Popover, Spinner, Switch, 
 import { HTMLBody, TextBody, frameDoc } from './MessageBody'
 import { ExpenseDialog, MoveDialog, PickTimeDialog, PreviewModal, SnoozeMenu, TaskDialog } from './dialogs'
 import { EventDialog } from './EventDialog'
+import { MeetingDialog } from './MeetingDialog'
 
 export function Reader({ id, conversations, onClose, onLeave, onPatch }: { id: number; conversations: boolean; onClose: () => void; onLeave: (ids: number[]) => void; onPatch: (ids: number[], a: ActionKind) => void }) {
   const { settings } = useApp()
@@ -85,7 +86,7 @@ export function Reader({ id, conversations, onClose, onLeave, onPatch }: { id: n
   const [pickTime, setPickTime] = useState(false)
   const [moving, setMoving] = useState(false)
   const [more, setMore] = useState<Anchor | null>(null)
-  const [dialog, setDialog] = useState<null | 'task' | 'expense' | 'event'>(null)
+  const [dialog, setDialog] = useState<null | 'task' | 'expense' | 'event' | 'meeting'>(null)
   const [preview, setPreview] = useState<Attachment | null>(null)
 
   const appOK = (s: AppSlug) => !!apps?.apps[s]?.configured
@@ -111,6 +112,7 @@ export function Reader({ id, conversations, onClose, onLeave, onPatch }: { id: n
     return [
       { heading: 'Pocket apps' },
       { label: 'Make a task', icon: 'check-square', disabled: dis('tasks'), hint: hint('tasks'), onSelect: () => setDialog('task') },
+      { label: 'New meeting…', icon: 'video', disabled: dis('calendar'), hint: hint('calendar'), onSelect: () => setDialog('meeting') },
       { label: 'Add to calendar', icon: 'calendar-plus', disabled: dis('calendar'), hint: hint('calendar'), onSelect: () => latest?.invite ? postApp('event', { use_invite: true }, 'Added to your calendar') : setDialog('event') },
       { label: 'Save email to Documents', icon: 'file-text', disabled: dis('documents'), hint: hint('documents'), onSelect: () => postApp('save', { app: 'documents', whole: true }, 'Saved to Pocket Documents') },
       { label: 'Save email to Notes', icon: 'note', disabled: dis('notes'), hint: hint('notes'), onSelect: () => postApp('note', {}, 'Saved to Pocket Notes') },
@@ -151,6 +153,7 @@ export function Reader({ id, conversations, onClose, onLeave, onPatch }: { id: n
           <TB icon="reply" label="Reply (r)" onClick={() => reply('reply')} />
           <TB icon="reply-all" label="Reply all (a)" onClick={() => reply('reply_all')} />
           <TB icon="forward" label="Forward (f)" onClick={() => reply('forward')} />
+          {appOK('calendar') && <TB icon="video" label="New meeting" onClick={() => setDialog('meeting')} />}
         </>}
         <button type="button" className="btn ghost icon-only" aria-label="More" title="More" aria-expanded={!!more} onClick={e => setMore(more ? null : rectOf(e.currentTarget))}><Icon name="more" size={18} /></button>
       </ReaderBar>
@@ -186,6 +189,23 @@ export function Reader({ id, conversations, onClose, onLeave, onPatch }: { id: n
       {dialog === 'task' && latest && <TaskDialog m={latest.message} onClose={() => setDialog(null)} onDone={url => { setDialog(null); linkMade('Task added to Pocket Tasks', url) }} />}
       {dialog === 'expense' && latest && <ExpenseDialog m={latest.message} aiReady={!!apps?.ai.ready} onClose={() => setDialog(null)} onDone={url => { setDialog(null); linkMade('Expense recorded in Pocket Money', url) }} />}
       {dialog === 'event' && latest && <EventDialog m={latest.message} aiReady={!!apps?.ai.ready} onClose={() => setDialog(null)} onDone={url => { setDialog(null); linkMade('Added to your calendar', url) }} />}
+      {dialog === 'meeting' && latest && <MeetingDialog
+        initialTitle={t.subject || latest.message.subject}
+        initialAttendees={(() => {
+          const mine = new Set(mail.accounts.map(a => a.email.toLowerCase()))
+          const seen = new Set<string>()
+          return [latest.message.from, ...latest.message.to, ...latest.message.cc].filter(a => {
+            const k = (a.addr || '').toLowerCase()
+            if (!k || mine.has(k) || seen.has(k)) return false
+            seen.add(k)
+            return true
+          })
+        })()}
+        messageId={latest.message.id}
+        videoAvailable={appOK('meetings')}
+        onClose={() => setDialog(null)}
+        onDone={r => { setDialog(null); linkMade(r.message || 'Meeting scheduled', r.url) }}
+      />}
       {preview && <PreviewModal a={preview} onClose={() => setPreview(null)} />}
     </div>
   )
@@ -399,7 +419,9 @@ function Unsub({ m, onDone }: { m: MessageFull; onDone: () => void }) {
 function InviteCard({ m, invite, ok, why, onLink }: { m: MessageFull; invite: Invite; ok: boolean; why: string; onLink: (msg: string, url?: string) => void }) {
   const { toast } = useToast()
   const [others, setOthers] = useState<DayEvent[] | null>(null)
-  const [busy, setBusy] = useState(false)
+  const [busy, setBusy] = useState<string>('')
+  const [myStatus, setMyStatus] = useState<string>(invite.my_status || '')
+  useEffect(() => { setMyStatus(invite.my_status || '') }, [invite.my_status])
   const day = invite.start.slice(0, 10)
   const added = m.links.some(l => l.app === 'calendar')
   useEffect(() => {
@@ -410,21 +432,60 @@ function InviteCard({ m, invite, ok, why, onLink }: { m: MessageFull; invite: In
   const when = invite.all_day ? start.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })
     : `${start.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}, ${fmtTime(start)}${end ? ` – ${fmtTime(end)}` : ''}`
   const add = async () => {
-    setBusy(true)
-    try { const r = await api.post<{ link?: AppLink }>(`${V1}/messages/${m.message.id}/event`, { use_invite: true }); onLink('Added to your calendar', r.link?.item_url) } catch (e) { toast((e as Error).message, 'err') } finally { setBusy(false) }
+    setBusy('add')
+    try { const r = await api.post<{ link?: AppLink }>(`${V1}/messages/${m.message.id}/event`, { use_invite: true }); onLink('Added to your calendar', r.link?.item_url) } catch (e) { toast((e as Error).message, 'err') } finally { setBusy('') }
+  }
+  const rsvp = async (status: 'ACCEPTED' | 'TENTATIVE' | 'DECLINED') => {
+    setBusy(status)
+    try {
+      const r = await api.post<{ status: string; message?: string; link?: AppLink }>(`${V1}/messages/${m.message.id}/rsvp`, { status })
+      setMyStatus(r.status || status)
+      onLink(r.message || 'Reply sent', r.link?.item_url)
+    } catch (e) { toast((e as Error).message, 'err') } finally { setBusy('') }
   }
   const cancelled = invite.method === 'CANCEL'
+  const isReply = invite.method === 'REPLY'
+  const replyBadge = isReply && invite.status ? ({ ACCEPTED: 'Accepted', TENTATIVE: 'Maybe', DECLINED: 'Declined' }[invite.status] || invite.status) : ''
   return (
     <div className={`invite ${cancelled ? 'cancelled' : ''}`}>
       <div className="invite-date"><span>{start.toLocaleDateString(undefined, { month: 'short' })}</span><b>{start.getDate()}</b></div>
       <div className="grow">
-        <div className="invite-title">{cancelled && <span className="badge danger">Cancelled</span>} {invite.summary || 'Invitation'}</div>
+        <div className="invite-title">
+          {cancelled && <span className="badge danger">Cancelled</span>}
+          {isReply && replyBadge && <span className={`badge ${invite.status === 'DECLINED' ? 'danger' : ''}`}>{replyBadge}</span>}
+          {' '}{invite.summary || 'Invitation'}
+        </div>
         <div className="small">{when}</div>
         {invite.location && <div className="small muted row"><Icon name="pin" size={12} />{invite.location}</div>}
+        {invite.conference && !cancelled && (
+          <div className="small mt-xs">
+            <a className="btn sm" href={invite.conference} target="_blank" rel="noreferrer noopener"><Icon name="video" size={13} />Join video meeting</a>
+          </div>
+        )}
         {invite.organizer?.addr && <div className="xsmall muted">From {who(invite.organizer)}{invite.attendees?.length ? ` · ${invite.attendees.length} invited` : ''}</div>}
-        {others && <div className="xsmall muted mt-s">{others.length === 0 ? 'Nothing else on your calendar that day.' : `You have ${others.length} other ${others.length === 1 ? 'event' : 'events'} that day: ${others.slice(0, 3).map(e => (e.all_day ? '' : fmtTime(new Date(e.start)) + ' ') + e.title).join(', ')}${others.length > 3 ? '…' : ''}`}</div>}
+        {others && !isReply && <div className="xsmall muted mt-s">{others.length === 0 ? 'Nothing else on your calendar that day.' : `You have ${others.length} other ${others.length === 1 ? 'event' : 'events'} that day: ${others.slice(0, 3).map(e => (e.all_day ? '' : fmtTime(new Date(e.start)) + ' ') + e.title).join(', ')}${others.length > 3 ? '…' : ''}`}</div>}
       </div>
-      {!cancelled && <button type="button" className="btn sm primary" disabled={!ok || busy || added} title={ok ? '' : why} onClick={add}>{added ? <><Icon name="check" size={13} />On your calendar</> : busy ? <Spinner size={12} /> : <><Icon name="calendar-plus" size={13} />Add to calendar</>}</button>}
+      {!cancelled && !isReply && (
+        <div className="row wrap" style={{ gap: 6 }}>
+          {invite.method === 'REQUEST' ? (
+            <>
+              <button type="button" className={`btn sm ${myStatus === 'ACCEPTED' ? 'primary' : ''}`} disabled={!!busy} onClick={() => rsvp('ACCEPTED')}>
+                {busy === 'ACCEPTED' ? <Spinner size={12} /> : <Icon name="check" size={13} />}{myStatus === 'ACCEPTED' ? 'Accepted' : 'Accept'}
+              </button>
+              <button type="button" className={`btn sm ${myStatus === 'TENTATIVE' ? 'primary' : ''}`} disabled={!!busy} onClick={() => rsvp('TENTATIVE')}>
+                {busy === 'TENTATIVE' ? <Spinner size={12} /> : null}{myStatus === 'TENTATIVE' ? 'Maybe ✓' : 'Maybe'}
+              </button>
+              <button type="button" className={`btn sm ${myStatus === 'DECLINED' ? 'danger' : ''}`} disabled={!!busy} onClick={() => rsvp('DECLINED')}>
+                {busy === 'DECLINED' ? <Spinner size={12} /> : <Icon name="x" size={13} />}{myStatus === 'DECLINED' ? 'Declined' : 'Decline'}
+              </button>
+            </>
+          ) : (
+            <button type="button" className="btn sm primary" disabled={!ok || !!busy || added} title={ok ? '' : why} onClick={add}>
+              {added ? <><Icon name="check" size={13} />On your calendar</> : busy === 'add' ? <Spinner size={12} /> : <><Icon name="calendar-plus" size={13} />Add to calendar</>}
+            </button>
+          )}
+        </div>
+      )}
     </div>
   )
 }

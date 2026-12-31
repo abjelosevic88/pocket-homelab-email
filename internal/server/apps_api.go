@@ -232,6 +232,13 @@ func (s *Server) handleAppsStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	cancel()
 	apps["photos"] = photos
+	meetings := map[string]any{"name": "Video meetings", "configured": false, "detail": "", "open_url": ""}
+	if murl, mwhy := s.meetingBaseURL(ctx, u); murl != "" {
+		meetings["configured"], meetings["open_url"] = true, murl
+	} else {
+		meetings["detail"] = mwhy
+	}
+	apps["meetings"] = meetings
 	cl, used, why := s.aiFor(ctx, u.ID, st)
 	writeJSON(w, http.StatusOK, map[string]any{"apps": apps, "ai": map[string]any{"ready": cl != nil, "provider": used, "detail": why}, "core": s.core.Configured()})
 }

@@ -553,17 +553,29 @@ func (s *Server) handleCancelDraft(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSendDirect(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	uid := actorID(ctx)
+	idempKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	if idempKey != "" {
+		cacheKey := fmt.Sprintf("send-idemp:%d:%s", uid, idempKey)
+		if raw, _, ok := s.store.CacheGet(ctx, cacheKey); ok && raw != "" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = io.WriteString(w, raw)
+			return
+		}
+	}
 	var in struct {
-		AccountID   int64           `json:"account_id"`
-		From        string          `json:"from"` // pick the account by address
-		To          []store.Address `json:"to"`
-		Cc          []store.Address `json:"cc"`
-		Bcc         []store.Address `json:"bcc"`
-		Subject     string          `json:"subject"`
-		BodyHTML    string          `json:"body_html"`
-		BodyText    string          `json:"body_text"`
-		SendAt      string          `json:"send_at"`
-		Attachments []struct {
+		AccountID      int64           `json:"account_id"`
+		From           string          `json:"from"` // pick the account by address
+		To             []store.Address `json:"to"`
+		Cc             []store.Address `json:"cc"`
+		Bcc            []store.Address `json:"bcc"`
+		Subject        string          `json:"subject"`
+		BodyHTML       string          `json:"body_html"`
+		BodyText       string          `json:"body_text"`
+		SendAt         string          `json:"send_at"`
+		CalendarICS    string          `json:"calendar_ics"`
+		CalendarMethod string          `json:"calendar_method"` // REQUEST | CANCEL | REPLY
+		Attachments    []struct {
 			Filename string `json:"filename"`
 			MIME     string `json:"mime"`
 			Data     string `json:"data"` // base64
@@ -577,6 +589,10 @@ func (s *Server) handleSendDirect(w http.ResponseWriter, r *http.Request) {
 	var err error
 	if in.From != "" && in.AccountID == 0 {
 		a, err = s.store.AccountByEmail(ctx, uid, in.From)
+		if err != nil {
+			// Fall back to the user's default account if their Core email differs from their mailbox address.
+			a, err = s.pickAccount(ctx, uid, 0)
+		}
 	} else {
 		a, err = s.pickAccount(ctx, uid, in.AccountID)
 	}
@@ -604,6 +620,19 @@ func (s *Server) handleSendDirect(w http.ResponseWriter, r *http.Request) {
 		data       []byte
 	}
 	var files []file
+	if strings.TrimSpace(in.CalendarICS) != "" {
+		method := strings.ToUpper(strings.TrimSpace(in.CalendarMethod))
+		if method == "" {
+			if inv, err := pmail.ParseInvite([]byte(in.CalendarICS)); err == nil && inv.Method != "" {
+				method = inv.Method
+			} else {
+				method = "REQUEST"
+			}
+		}
+		data := []byte(in.CalendarICS)
+		total += int64(len(data))
+		files = append(files, file{"invite.ics", "text/calendar; charset=utf-8; method=" + method, data})
+	}
 	for _, f := range in.Attachments {
 		data, err := base64.StdEncoding.DecodeString(f.Data)
 		if err != nil {
@@ -640,5 +669,11 @@ func (s *Server) handleSendDirect(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err, "send")
 		return
 	}
-	writeJSON(w, http.StatusAccepted, map[string]any{"draft_id": d.ID, "status": d.Status, "send_at": at.UTC().Format(time.RFC3339), "message_id": d.MessageID, "from": a.Email})
+	resp := map[string]any{"draft_id": d.ID, "status": d.Status, "send_at": at.UTC().Format(time.RFC3339), "message_id": d.MessageID, "from": a.Email}
+	if idempKey != "" {
+		if raw, err := encodeJSONString(resp); err == nil {
+			_ = s.store.CachePut(ctx, fmt.Sprintf("send-idemp:%d:%s", uid, idempKey), raw)
+		}
+	}
+	writeJSON(w, http.StatusAccepted, resp)
 }

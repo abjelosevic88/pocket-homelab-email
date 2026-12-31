@@ -164,6 +164,9 @@ func (s *Server) mailArrived(m store.Message) {
 	if m.FolderRole != "inbox" && m.FolderRole != "" {
 		return
 	}
+	if m.HasInvite {
+		s.maybeQueueIMIPReply(ctx, m)
+	}
 	s.publish(ctx, m.UserID, "mail.received", m.Subject, map[string]any{
 		"message_id": m.ID, "account_id": m.AccountID, "from": m.From.Addr, "from_name": m.From.Name,
 		"subject": m.Subject, "category": m.Category, "date": m.Date, "has_attachments": m.HasAttachments,

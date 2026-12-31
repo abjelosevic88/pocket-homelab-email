@@ -212,6 +212,16 @@ func (s *Server) messageFull(ctx context.Context, m store.Message, st store.Sett
 	out.Unsubscribe = pmail.ParseUnsubscribe(m.ListUnsubscribe, m.UnsubscribePost)
 	if links, err := s.store.AppLinksForThread(ctx, m.UserID, "\x00", []int64{m.ID}); err == nil {
 		out.Links = links
+		if out.Invite != nil {
+			for _, l := range links {
+				if l.App == "calendar" && strings.HasPrefix(l.Kind, "rsvp:") {
+					out.Invite.MyStatus = strings.ToUpper(strings.TrimPrefix(l.Kind, "rsvp:"))
+				}
+			}
+		}
+	}
+	if out.Invite != nil && out.Invite.Method == "REPLY" && m.FolderRole != "sent" && m.FolderRole != "drafts" && m.FolderRole != "trash" && m.FolderRole != "junk" {
+		go s.maybeQueueIMIPReply(context.Background(), m)
 	}
 	return out
 }

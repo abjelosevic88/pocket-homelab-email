@@ -12,6 +12,7 @@ import { Select } from './Select'
 import { AddressField } from './AddressField'
 import { RichEditor, cleanHTML, type EditorHandle } from './RichEditor'
 import { AttachPicker, PickTimeDialog } from './dialogs'
+import { MeetingDialog } from './MeetingDialog'
 import { Confirm, Field, Menu, type MenuItem, Modal, Spinner, rectOf, useIsMobile, useToast, type Anchor } from './ui'
 
 type Win = { key: number; open: ComposeOpen; min: boolean }
@@ -71,12 +72,14 @@ function Composer({ open, min, onToggle, onClose }: { open: ComposeOpen; min: bo
   const [uploading, setUploading] = useState(0)
   const [drag, setDrag] = useState(false)
   const [menu, setMenu] = useState<{ kind: 'schedule' | 'ai' | 'templates' | 'attach'; at: Anchor } | null>(null)
-  const [pick, setPick] = useState<'time' | 'apps' | 'template' | null>(null)
+  const [pick, setPick] = useState<'time' | 'apps' | 'template' | 'meeting' | null>(null)
   const [ask, setAsk] = useState<null | { title: string; message: string; go: () => void }>(null)
   const [discard, setDiscard] = useState(false)
   const [ai, setAI] = useState<{ mode: string; prompt: string; busy: boolean; result: string; subject?: string } | null>(null)
   const [aiReady, setAIReady] = useState(false)
   const [appsOK, setAppsOK] = useState(false)
+  const [calOK, setCalOK] = useState(false)
+  const [meetOK, setMeetOK] = useState(false)
   const editor = useRef<EditorHandle>(null)
   const fileInput = useRef<HTMLInputElement>(null)
   const dirty = useRef(false)
@@ -114,7 +117,12 @@ function Composer({ open, min, onToggle, onClose }: { open: ComposeOpen; min: bo
       } catch (e) { if (live) setErr((e as Error).message) }
     }
     go()
-    loadApps().then(a => { setAIReady(a.ai.ready); setAppsOK(!!(a.apps.files?.configured || a.apps.documents?.configured)) })
+    loadApps().then(a => {
+      setAIReady(a.ai.ready)
+      setAppsOK(!!(a.apps.files?.configured || a.apps.documents?.configured))
+      setCalOK(!!a.apps.calendar?.configured)
+      setMeetOK(!!a.apps.meetings?.configured)
+    })
     return () => { live = false }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -366,6 +374,7 @@ function Composer({ open, min, onToggle, onClose }: { open: ComposeOpen; min: bo
               <button type="button" className="btn primary send-more" aria-label="Send later" title="Send later" onClick={e => setMenu({ kind: 'schedule', at: rectOf(e.currentTarget) })}><Icon name="chevron-down" size={14} /></button>
             </div>
             <button type="button" className="btn ghost icon-only" aria-label="Attach" title="Attach files" onClick={e => setMenu({ kind: 'attach', at: rectOf(e.currentTarget) })}><Icon name="paperclip" size={17} /></button>
+            <button type="button" className={`btn ghost icon-only ${calOK ? '' : 'dim'}`} aria-label="New meeting" title={calOK ? 'New meeting (creates Calendar event & sends invite)' : 'Connect Pocket Calendar in Settings → Connected apps'} onClick={() => calOK ? setPick('meeting') : toast('Connect Pocket Calendar in Settings → Connected apps', 'err')}><Icon name="video" size={17} /></button>
             <button type="button" className={`btn ghost icon-only ${aiReady ? '' : 'dim'}`} aria-label="Write with AI" title={aiReady ? 'Write with AI' : 'Connect AI in Settings → AI'} onClick={e => setMenu({ kind: 'ai', at: rectOf(e.currentTarget) })}><Icon name="sparkles" size={17} /></button>
             <button type="button" className="btn ghost icon-only" aria-label="Templates" title="Templates" onClick={e => openTemplates(rectOf(e.currentTarget))}><Icon name="file-text" size={17} /></button>
             <span className="spacer" />
@@ -378,6 +387,19 @@ function Composer({ open, min, onToggle, onClose }: { open: ComposeOpen; min: bo
       {menu && <Menu anchor={menu.at} align={menu.kind === 'schedule' ? 'left' : 'left'} width={260} items={menuItems()} onClose={() => setMenu(null)} />}
       {pick === 'time' && <PickTimeDialog title="Send later" confirm="Schedule" onClose={() => setPick(null)} onPick={iso => { setPick(null); send(iso) }} />}
       {pick === 'apps' && d && <AttachPicker draftId={d.id} onClose={() => setPick(null)} onAdded={() => { reloadFiles() }} />}
+      {pick === 'meeting' && d && <MeetingDialog
+        initialTitle={d.subject}
+        initialAttendees={[...d.to, ...d.cc]}
+        videoAvailable={meetOK}
+        onClose={() => setPick(null)}
+        onDone={r => {
+          setPick(null)
+          toast(r.message || 'Meeting scheduled', 'ok', r.url ? { label: 'Open in Calendar', run: () => window.open(r.url, '_blank', 'noopener') } : undefined)
+          if (r.conference) {
+            editor.current?.insertHTML(`<p>Video meeting: <a href="${r.conference}">${r.conference}</a></p>`)
+          }
+        }}
+      />}
       {pick === 'template' && <Modal title="Save as a template" size="sm" onClose={() => setPick(null)} footer={<><button type="button" className="btn" onClick={() => setPick(null)}>Cancel</button><button type="button" className="btn primary" disabled={!tplName.trim()} onClick={saveTemplate}>Save</button></>}>
         <Field label="Name" help="Your text (without the signature and quote) and the subject are saved."><input value={tplName} onChange={e => setTplName(e.target.value)} autoFocus /></Field>
       </Modal>}

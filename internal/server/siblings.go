@@ -33,7 +33,7 @@ var (
 	appDocuments = pocketApp{"documents", "Pocket Documents", []string{"documents:write", "documents:read"}, "Save attachments and whole emails to your documents, and attach documents to new mail"}
 	appFiles     = pocketApp{"files", "Pocket Files", []string{"files:write", "files:read"}, "Save attachments to your files, and attach files to new mail"}
 	appTasks     = pocketApp{"tasks", "Pocket Tasks", []string{"tasks:write"}, "Turn an email into a task that links back to it"}
-	appCalendar  = pocketApp{"calendar", "Pocket Calendar", []string{"calendar:write", "calendar:read"}, "Add invitations and dates from your email to your calendar, and see what else is on that day"}
+	appCalendar  = pocketApp{"calendar", "Pocket Calendar", []string{"calendar:write", "calendar:read", "calendar:imip"}, "Add invitations and dates from your email to your calendar, sync RSVP replies, and see what else is on that day"}
 	appContacts  = pocketApp{"contacts", "Pocket Contacts", []string{"contacts:read", "contacts:write"}, "Suggest addresses as you type, show who wrote to you, and add new people"}
 	appNotes     = pocketApp{"notes", "Pocket Notes", []string{"notes:write"}, "Save an email to your notes"}
 	appMoney     = pocketApp{"money", "Pocket Money", []string{"transactions:write", "accounts:read"}, "Record a receipt from your email as an expense"}

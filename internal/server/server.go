@@ -47,6 +47,9 @@ type Server struct {
 	coreErr  string
 	resolved map[string]resolvedURL
 	modesMu  sync.Mutex // one connection-mode report at a time
+
+	imipMu   sync.Mutex
+	imipPoke chan struct{}
 }
 
 type resolvedURL struct {
@@ -58,7 +61,7 @@ type resolvedURL struct {
 func New(cfg *config.Config, st *store.Store, log *slog.Logger, webFS fs.FS) *Server {
 	return &Server{cfg: cfg, store: st, log: log, webFS: webFS, started: time.Now(), oidc: &oidcProvider{},
 		core:     core.New(cfg.CoreURL, core.Options{DB: st.DB, TokenFile: cfg.DataDir + "/core.token", UserAgent: cfg.UserAgent}),
-		resolved: map[string]resolvedURL{}, hub: newHub()}
+		resolved: map[string]resolvedURL{}, hub: newHub(), imipPoke: make(chan struct{}, 1)}
 }
 
 // Bootstrap seeds the first admin (if configured), the owner's integration
@@ -112,6 +115,7 @@ func (s *Server) Bootstrap(ctx context.Context) error {
 	_ = s.store.PurgeSessions(ctx)
 	go s.mail.Run(ctx)
 	go s.janitor(ctx)
+	go s.imipReplyLoop(ctx)
 	if s.core.Configured() {
 		go s.coreLoop(ctx)
 	}
@@ -227,8 +231,11 @@ func (s *Server) registerWithCore(ctx context.Context) error {
 		Offers:       append(append([]core.Offer(nil), linkOffers...), records.Offer()),
 		Portable:     portable,
 		Capabilities: capabilities,
-		Uses:         append(linkUses(), core.InferenceUse()),
-		Services:     []core.ServiceUse{{Type: "immich", Reason: "Save photos from your email to your photo library"}},
+		Uses: append(linkUses(), core.InferenceUse()),
+		Services: []core.ServiceUse{
+			{Type: "immich", Reason: "Save photos from your email to your photo library"},
+			core.MeetingServiceUse("Create video meeting links when scheduling meetings from email"),
+		},
 	}
 	if s.cfg.BaseURL != "" {
 		m.OIDC = &core.OIDCRequest{RedirectURIs: []string{s.oidcCallbackURL()}}

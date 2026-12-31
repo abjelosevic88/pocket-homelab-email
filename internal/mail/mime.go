@@ -79,6 +79,30 @@ func BuildMessage(a store.Account, d store.Draft, files []store.DraftFile, orig 
 
 	html := d.BodyHTML
 	text := HTMLToText(html)
+
+	// Detect an iMIP calendar part (text/calendar) so we place it inside
+	// multipart/alternative with its method= parameter (required by Gmail,
+	// Outlook and Apple Mail to render native Accept/Decline controls) AND
+	// keep it as an application/ics attachment for older clients.
+	var calPart *store.DraftFile
+	calMethod := ""
+	for i := range files {
+		mt, params, err := mime.ParseMediaType(files[i].MIME)
+		if err == nil && strings.EqualFold(mt, "text/calendar") {
+			f := files[i]
+			calPart = &f
+			calMethod = strings.ToUpper(strings.TrimSpace(params["method"]))
+			if calMethod == "" {
+				if inv, err := ParseInvite(f.Data); err == nil && inv.Method != "" {
+					calMethod = inv.Method
+				} else {
+					calMethod = "REQUEST"
+				}
+			}
+			break
+		}
+	}
+
 	var buf bytes.Buffer
 	writeAlt := func(iw *mail.InlineWriter) error {
 		var th mail.InlineHeader
@@ -104,6 +128,20 @@ func BuildMessage(a store.Account, d store.Draft, files []store.DraftFile, orig 
 		}
 		if err := w.Close(); err != nil {
 			return err
+		}
+		if calPart != nil {
+			var ch mail.InlineHeader
+			ch.SetContentType("text/calendar", map[string]string{"charset": "utf-8", "method": calMethod})
+			w, err = iw.CreatePart(ch)
+			if err != nil {
+				return err
+			}
+			if _, err := w.Write(calPart.Data); err != nil {
+				return err
+			}
+			if err := w.Close(); err != nil {
+				return err
+			}
 		}
 		return iw.Close()
 	}
@@ -131,14 +169,21 @@ func BuildMessage(a store.Account, d store.Draft, files []store.DraftFile, orig 
 	for _, f := range files {
 		var ah mail.AttachmentHeader
 		mt := f.MIME
+		var params map[string]string
 		if mt == "" {
 			mt = mime.TypeByExtension(filepath.Ext(f.Filename))
 		}
 		if mt == "" {
 			mt = "application/octet-stream"
+		} else if parsedMT, parsedParams, err := mime.ParseMediaType(mt); err == nil {
+			mt, params = parsedMT, parsedParams
 		}
-		ah.SetContentType(mt, nil)
-		ah.SetFilename(f.Filename)
+		if strings.EqualFold(mt, "text/calendar") {
+			mt = "application/ics"
+			params = map[string]string{"name": firstNonEmptyStr(f.Filename, "invite.ics")}
+		}
+		ah.SetContentType(mt, params)
+		ah.SetFilename(firstNonEmptyStr(f.Filename, "attachment"))
 		w, err := mw.CreateAttachment(ah)
 		if err != nil {
 			return nil, err
@@ -154,4 +199,11 @@ func BuildMessage(a store.Account, d store.Draft, files []store.DraftFile, orig 
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+func firstNonEmptyStr(a, b string) string {
+	if strings.TrimSpace(a) != "" {
+		return a
+	}
+	return b
 }

@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"errors"
+	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	_ "time/tzdata" // invitation time zones work on any image
@@ -172,6 +174,16 @@ func ParseInvite(ics []byte) (*Invite, error) {
 			inv.Summary = unescapeICS(p.value)
 		case p.name == "LOCATION":
 			inv.Location = unescapeICS(p.value)
+		case p.name == "URL":
+			inv.URL = strings.TrimSpace(p.value)
+		case p.name == "CONFERENCE" || p.name == "X-POCKET-CONFERENCE" || p.name == "X-GOOGLE-CONFERENCE" || p.name == "X-MICROSOFT-SKYPETEAMSMEETINGURL":
+			if inv.Conference == "" && strings.TrimSpace(p.value) != "" {
+				inv.Conference = strings.TrimSpace(p.value)
+			}
+		case p.name == "SEQUENCE":
+			inv.Sequence, _ = strconv.Atoi(strings.TrimSpace(p.value))
+		case p.name == "RECURRENCE-ID":
+			inv.RecurrenceID = strings.TrimSpace(p.value)
 		case p.name == "DTSTART":
 			t, ad, err := icsTime(p)
 			if err == nil {
@@ -188,6 +200,10 @@ func ParseInvite(ics []byte) (*Invite, error) {
 		case p.name == "ATTENDEE":
 			if a := mailtoAddr(p.value); a != "" {
 				inv.Attendees = append(inv.Attendees, a)
+				if st := strings.ToUpper(strings.TrimSpace(p.params["PARTSTAT"])); st != "" && inv.Status == "" {
+					inv.Status = st
+					inv.Responder = a
+				}
 			}
 		}
 	}
@@ -213,5 +229,107 @@ func ParseInvite(ics []byte) (*Invite, error) {
 	if inv.Method == "" {
 		inv.Method = "PUBLISH"
 	}
+	if inv.Conference == "" && strings.HasPrefix(inv.URL, "https://") {
+		inv.Conference = inv.URL
+	}
 	return inv, nil
+}
+
+func escapeICSText(s string) string {
+	return strings.NewReplacer(`\`, `\\`, ";", `\;`, ",", `\,`, "\r\n", `\n`, "\n", `\n`).Replace(s)
+}
+
+func quoteICSParam(s string) string {
+	s = strings.NewReplacer("\r", " ", "\n", " ", `"`, "'").Replace(strings.TrimSpace(s))
+	if strings.ContainsAny(s, ";:, ") {
+		return `"` + s + `"`
+	}
+	return s
+}
+
+// BuildReplyICS builds a standard RFC 5546 METHOD:REPLY VCALENDAR for an
+// incoming invitation, setting attendeeEmail's PARTSTAT to ACCEPTED, TENTATIVE
+// or DECLINED.
+func BuildReplyICS(origICS []byte, attendeeEmail, attendeeName, partstat string) ([]byte, error) {
+	inv, err := ParseInvite(origICS)
+	if err != nil {
+		return nil, err
+	}
+	if inv.UID == "" {
+		return nil, errors.New("invitation has no UID")
+	}
+	partstat = strings.ToUpper(strings.TrimSpace(partstat))
+	switch partstat {
+	case "ACCEPTED", "TENTATIVE", "DECLINED":
+	default:
+		return nil, fmt.Errorf("invalid RSVP status %q", partstat)
+	}
+	attendeeEmail = strings.TrimSpace(attendeeEmail)
+	if attendeeEmail == "" {
+		return nil, errors.New("attendee email is required")
+	}
+	// Preserve original DTSTART/DTEND/RECURRENCE-ID lines verbatim when possible.
+	var dtstartLine, dtendLine, recLine, orgLine string
+	inEvent, done := false, false
+	for _, l := range unfoldICS(origICS) {
+		p, ok := parseICSLine(l)
+		if !ok {
+			continue
+		}
+		switch {
+		case p.name == "BEGIN" && strings.EqualFold(p.value, "VEVENT"):
+			if !done {
+				inEvent = true
+			}
+		case p.name == "END" && strings.EqualFold(p.value, "VEVENT"):
+			if inEvent {
+				inEvent, done = false, true
+			}
+		case !inEvent:
+		case p.name == "DTSTART" && dtstartLine == "":
+			dtstartLine = l
+		case p.name == "DTEND" && dtendLine == "":
+			dtendLine = l
+		case p.name == "RECURRENCE-ID" && recLine == "":
+			recLine = l
+		case p.name == "ORGANIZER" && orgLine == "":
+			orgLine = l
+		}
+	}
+	now := time.Now().UTC().Format("20060102T150405Z")
+	var b strings.Builder
+	b.WriteString("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Pocket Homelab//Pocket Mail//EN\r\nCALSCALE:GREGORIAN\r\nMETHOD:REPLY\r\nBEGIN:VEVENT\r\n")
+	fmt.Fprintf(&b, "UID:%s\r\nDTSTAMP:%s\r\nSEQUENCE:%d\r\n", inv.UID, now, inv.Sequence)
+	if dtstartLine != "" {
+		b.WriteString(dtstartLine + "\r\n")
+	} else if t, err := time.Parse(time.RFC3339, inv.Start); err == nil {
+		fmt.Fprintf(&b, "DTSTART:%s\r\n", t.UTC().Format("20060102T150405Z"))
+	}
+	if dtendLine != "" {
+		b.WriteString(dtendLine + "\r\n")
+	} else if t, err := time.Parse(time.RFC3339, inv.End); err == nil {
+		fmt.Fprintf(&b, "DTEND:%s\r\n", t.UTC().Format("20060102T150405Z"))
+	}
+	if recLine != "" {
+		b.WriteString(recLine + "\r\n")
+	}
+	if inv.Summary != "" {
+		fmt.Fprintf(&b, "SUMMARY:%s\r\n", escapeICSText(inv.Summary))
+	}
+	if orgLine != "" {
+		b.WriteString(orgLine + "\r\n")
+	} else if inv.Organizer.Addr != "" {
+		if inv.Organizer.Name != "" {
+			fmt.Fprintf(&b, "ORGANIZER;CN=%s:mailto:%s\r\n", quoteICSParam(inv.Organizer.Name), inv.Organizer.Addr)
+		} else {
+			fmt.Fprintf(&b, "ORGANIZER:mailto:%s\r\n", inv.Organizer.Addr)
+		}
+	}
+	if attendeeName != "" {
+		fmt.Fprintf(&b, "ATTENDEE;CN=%s;PARTSTAT=%s:mailto:%s\r\n", quoteICSParam(attendeeName), partstat, attendeeEmail)
+	} else {
+		fmt.Fprintf(&b, "ATTENDEE;PARTSTAT=%s:mailto:%s\r\n", partstat, attendeeEmail)
+	}
+	b.WriteString("END:VEVENT\r\nEND:VCALENDAR\r\n")
+	return []byte(b.String()), nil
 }
